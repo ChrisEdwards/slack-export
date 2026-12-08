@@ -2,6 +2,7 @@ package export
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -94,12 +95,7 @@ func TestBootstrapArchive_CommandShape(t *testing.T) {
 	}
 
 	tmpDir := t.TempDir()
-	logPath := filepath.Join(tmpDir, "args.txt")
-	fakeBin := filepath.Join(tmpDir, "slackdump")
-	script := "#!/bin/sh\nprintf '%s\\n' \"$@\" > " + logPath + "\n"
-	if err := os.WriteFile(fakeBin, []byte(script), 0755); err != nil {
-		t.Fatal(err)
-	}
+	fakeBin, logPath := writeArgLoggingSlackdump(t, tmpDir)
 
 	archiveDir := filepath.Join(tmpDir, "archive")
 	apiConfigPath := filepath.Join(tmpDir, "slackdump-api-limits.yaml")
@@ -135,12 +131,7 @@ func TestResumeArchive_CommandShape(t *testing.T) {
 	}
 
 	tmpDir := t.TempDir()
-	logPath := filepath.Join(tmpDir, "args.txt")
-	fakeBin := filepath.Join(tmpDir, "slackdump")
-	script := "#!/bin/sh\nprintf '%s\\n' \"$@\" > " + logPath + "\n"
-	if err := os.WriteFile(fakeBin, []byte(script), 0755); err != nil {
-		t.Fatal(err)
-	}
+	fakeBin, logPath := writeArgLoggingSlackdump(t, tmpDir)
 
 	archiveDir := filepath.Join(tmpDir, "archive")
 	opts := ResumeOptions{
@@ -304,5 +295,48 @@ func TestParseSlackdumpVersion(t *testing.T) {
 				t.Errorf("parseSlackdumpVersion() = %v, want %v", got, tt.want)
 			}
 		})
+	}
+}
+
+// writeArgLoggingSlackdump writes a fake slackdump that logs, one per line,
+// the arguments it receives, expanding "@file" entity lists the way slackdump
+// does so tests see the entities slackdump would act on.
+func writeArgLoggingSlackdump(t *testing.T, dir string) (bin, logPath string) {
+	t.Helper()
+	logPath = filepath.Join(dir, "args.txt")
+	bin = filepath.Join(dir, "slackdump")
+	script := "#!/bin/sh\nfor a in \"$@\"; do case \"$a\" in @*) cat \"${a#@}\" ;; *) printf '%s\\n' \"$a\" ;; esac; done > " + logPath + "\n"
+	if err := os.WriteFile(bin, []byte(script), 0755); err != nil {
+		t.Fatal(err)
+	}
+	return bin, logPath
+}
+
+// TestResumeArchive_ManyEntities reproduces the daily sync failure where
+// ~28k thread exclusions exceeded the OS argument limit (E2BIG).
+func TestResumeArchive_ManyEntities(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell scripts not supported on Windows")
+	}
+
+	tmpDir := t.TempDir()
+	fakeBin, logPath := writeArgLoggingSlackdump(t, tmpDir)
+	archiveDir := filepath.Join(tmpDir, "archive")
+
+	entities := make([]string, 30000)
+	for i := range entities {
+		entities[i] = fmt.Sprintf("^C028T8JLHNC:1707950115.%06d", i)
+	}
+	if err := ResumeArchive(context.Background(), fakeBin, archiveDir, entities, ResumeOptions{}); err != nil {
+		t.Fatalf("ResumeArchive() error = %v", err)
+	}
+
+	got, err := os.ReadFile(logPath)
+	if err != nil {
+		t.Fatalf("reading args: %v", err)
+	}
+	want := strings.Join(append([]string{"resume", "-threads", archiveDir}, entities...), "\n") + "\n"
+	if string(got) != want {
+		t.Errorf("slackdump received %d lines, want %d", strings.Count(string(got), "\n"), len(entities)+3)
 	}
 }
