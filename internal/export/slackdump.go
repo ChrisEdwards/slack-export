@@ -189,9 +189,7 @@ func BootstrapArchive(
 	if apiConfigPath != "" {
 		args = append(args, "-api-config", apiConfigPath)
 	}
-	args = append(args, channelIDs...)
-
-	return runSlackdump(ctx, slackdumpPath, args, "slackdump archive failed")
+	return runSlackdump(ctx, slackdumpPath, args, channelIDs, "slackdump archive failed")
 }
 
 // ResumeArchive refreshes a persistent slackdump v4 database archive.
@@ -219,9 +217,8 @@ func ResumeArchive(
 		args = append(args, "-api-config", opts.APIConfigPath)
 	}
 	args = append(args, archiveDir)
-	args = append(args, entityArgs...)
 
-	return runSlackdump(ctx, slackdumpPath, args, "slackdump resume failed")
+	return runSlackdump(ctx, slackdumpPath, args, entityArgs, "slackdump resume failed")
 }
 
 func toISODuration(value string) string {
@@ -231,10 +228,29 @@ func toISODuration(value string) string {
 	return "p" + value
 }
 
-func runSlackdump(ctx context.Context, slackdumpPath string, args []string, errPrefix string) error {
+// runSlackdump runs slackdump with args followed by the entity list. The
+// entities go to slackdump as an "@file" list, one per line, because archive
+// checkpoint exclusions grow past the OS argument size limit.
+func runSlackdump(ctx context.Context, slackdumpPath string, args, entities []string, errPrefix string) error {
+	if len(entities) > 0 {
+		f, err := os.CreateTemp("", "slackdump-entities-*.txt")
+		if err != nil {
+			return fmt.Errorf("%s: creating entity list: %w", errPrefix, err)
+		}
+		defer func() { _ = os.Remove(f.Name()) }()
+		_, err = f.WriteString(strings.Join(entities, "\n") + "\n")
+		if cerr := f.Close(); err == nil {
+			err = cerr
+		}
+		if err != nil {
+			return fmt.Errorf("%s: writing entity list: %w", errPrefix, err)
+		}
+		args = append(args, "@"+f.Name())
+	}
+
 	// #nosec G204 -- slackdumpPath comes from FindSlackdump, not untrusted input
 	cmd := exec.CommandContext(ctx, slackdumpPath, args...)
-	fmt.Printf("EXECUTING: %s %s\n", slackdumpPath, strings.Join(args, " "))
+	fmt.Printf("EXECUTING: %s %s (%d entities)\n", slackdumpPath, strings.Join(args, " "), len(entities))
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr
 	if err := cmd.Run(); err != nil {
