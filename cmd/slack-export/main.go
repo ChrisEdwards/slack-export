@@ -411,10 +411,11 @@ func initStepSlackdump() error {
 		return fmt.Errorf("prompt failed: %w", err)
 	}
 
+	const slackdumpPackage = "github.com/rusq/slackdump/v4/cmd/slackdump@v4.6.0"
 	if !install {
 		fmt.Println()
 		fmt.Println("To install slackdump manually, run:")
-		fmt.Println("  go install github.com/rusq/slackdump/v4/cmd/slackdump@v4.4.1")
+		fmt.Println("  go install " + slackdumpPackage)
 		fmt.Println()
 		fmt.Println("Make sure $GOPATH/bin is in your PATH.")
 		return errors.New("slackdump required but not installed")
@@ -424,7 +425,7 @@ func initStepSlackdump() error {
 	fmt.Println()
 	fmt.Println("Installing slackdump...")
 
-	cmd := exec.Command("go", "install", "github.com/rusq/slackdump/v4/cmd/slackdump@v4.4.1")
+	cmd := exec.Command("go", "install", slackdumpPackage)
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr
 

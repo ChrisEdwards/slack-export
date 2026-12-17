@@ -481,12 +481,52 @@ func TestRenderChannelDate_IncludesLateReplyInContinuationSection(t *testing.T) 
 		}
 	}
 
-	for _, notWant := range []string{
-		"Same-day reply stays nested with parent",
-		"Broadcast reply should not be duplicated",
-	} {
-		if strings.Contains(got, notWant) {
-			t.Errorf("rendered output should not contain %q:\n%s", notWant, got)
+	if strings.Contains(got, "Same-day reply stays nested with parent") {
+		t.Errorf("same-day reply leaked into continuation:\n%s", got)
+	}
+	if strings.Count(got, "Broadcast reply should not be duplicated") != 1 {
+		t.Errorf("expected one channel copy of the late broadcast:\n%s", got)
+	}
+}
+
+func TestSameDayBroadcastSurvivesExactDedupe(t *testing.T) {
+	const ts = "1782922930.000000"
+	parent := rslack.Message{Msg: rslack.Msg{Timestamp: ts, ThreadTimestamp: ts, ReplyCount: 1, Text: "Parent"}}
+	reply := rslack.Message{Msg: rslack.Msg{
+		Timestamp: "1782923230.000000", ThreadTimestamp: ts,
+		SubType: rslack.MsgSubTypeThreadBroadcast, Text: "Shared reply",
+	}}
+	var baseline string
+	for _, keep := range []string{"both", "channel", "thread", "stale channel", "stale thread"} {
+		src := memoryArchiveSource{
+			messages: map[string][]rslack.Message{"C": {parent}},
+			threads:  map[string][]rslack.Message{"C:" + ts: {parent}},
+		}
+		if keep != "thread" {
+			src.messages["C"] = append(src.messages["C"], reply)
+		}
+		if keep != "channel" {
+			src.threads["C:"+ts] = append(src.threads["C:"+ts], reply)
+		}
+		switch keep {
+		case "stale thread":
+			src.messages["C"][1].Edited = &rslack.Edited{Timestamp: "1782923330.000000"}
+			src.threads["C:"+ts][1].Text = "Old reply"
+		case "stale channel":
+			src.threads["C:"+ts][1].Edited = &rslack.Edited{Timestamp: "1782923330.000000"}
+			src.messages["C"][1].Text = "Old reply"
+		}
+		got, err := RenderChannelDate(context.Background(), src, RenderRequest{
+			Date: "2026-07-01", Timezone: "UTC", ChannelID: "C",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if keep == "both" {
+			baseline = got
+		}
+		if got != baseline || strings.Count(got, "Shared reply") != 2 {
+			t.Errorf("keeping %s should preserve both channel and thread views:\n%s", keep, got)
 		}
 	}
 }

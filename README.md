@@ -446,7 +446,7 @@ cd slack-export
 make build
 
 # Also install slackdump separately
-go install github.com/rusq/slackdump/v4/cmd/slackdump@v4.4.1
+go install github.com/rusq/slackdump/v4/cmd/slackdump@v4.6.0
 ```
 
 ### Uninstall

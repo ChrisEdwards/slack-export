@@ -39,7 +39,7 @@ jobs:
         with:
           repository: rusq/slackdump
           path: slackdump
-          ref: v4.4.1
+          ref: v4.6.0
 
       - name: Set up Go
         uses: actions/setup-go@v5

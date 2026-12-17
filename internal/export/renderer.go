@@ -138,11 +138,11 @@ func renderSourceRange(
 
 	writes := 0
 	for _, ch := range channels {
-		messages, err := loadChannelMessages(ctx, src, ch.ID)
+		threads := make(threadMessageCache)
+		messages, err := loadChannelMessages(ctx, src, ch.ID, threads)
 		if err != nil {
 			return writes, fmt.Errorf("loading channel messages %s: %w", ch.ID, err)
 		}
-		threads := make(threadMessageCache)
 		for _, date := range dates {
 			name := channelNames.fileName(ch)
 			content, err := renderChannelDateFromMessages(ctx, src, RenderRequest{
@@ -198,11 +198,11 @@ func renderSourceTargets(
 
 	writes := 0
 	for _, ch := range channels {
-		messages, err := loadChannelMessages(ctx, src, ch.ID)
+		threads := make(threadMessageCache)
+		messages, err := loadChannelMessages(ctx, src, ch.ID, threads)
 		if err != nil {
 			return writes, fmt.Errorf("loading channel messages %s: %w", ch.ID, err)
 		}
-		threads := make(threadMessageCache)
 		for _, date := range targetDates[ch.ID] {
 			name := channelNames.fileName(ch)
 			content, err := renderChannelDateFromMessages(ctx, src, RenderRequest{
@@ -295,11 +295,12 @@ func RenderChannelDate(ctx context.Context, src ArchiveMessageSource, req Render
 }
 
 func renderChannelDate(ctx context.Context, src ArchiveMessageSource, req RenderRequest, users userLookup) (string, error) {
-	messages, err := loadChannelMessages(ctx, src, req.ChannelID)
+	threads := make(threadMessageCache)
+	messages, err := loadChannelMessages(ctx, src, req.ChannelID, threads)
 	if err != nil {
 		return "", err
 	}
-	return renderChannelDateFromMessages(ctx, src, req, users, messages, make(threadMessageCache))
+	return renderChannelDateFromMessages(ctx, src, req, users, messages, threads)
 }
 
 func renderChannelDateFromMessages(
@@ -334,12 +335,57 @@ func renderChannelDateFromMessages(
 	return out.String(), nil
 }
 
-func loadChannelMessages(ctx context.Context, src ArchiveMessageSource, channelID string) ([]rslack.Message, error) {
+func loadChannelMessages(ctx context.Context, src ArchiveMessageSource, channelID string, threads threadMessageCache) ([]rslack.Message, error) {
 	messages, err := collectMessages(ctx, func() (iter.Seq2[rslack.Message, error], error) {
 		return src.AllMessages(ctx, channelID)
 	})
 	if err != nil {
 		return nil, err
+	}
+	// Exact dedupe may keep a broadcast in just one of its two chunks.
+	// Restore both views in memory without changing the archive.
+	broadcasts := make(map[string]map[string]int)
+	for i, msg := range messages {
+		if msg.SubType == rslack.MsgSubTypeThreadBroadcast {
+			if broadcasts[msg.ThreadTimestamp] == nil {
+				broadcasts[msg.ThreadTimestamp] = make(map[string]int)
+			}
+			broadcasts[msg.ThreadTimestamp][msg.Timestamp] = i
+		}
+	}
+	for _, parent := range messages {
+		if !isThreadParent(parent) {
+			continue
+		}
+		ts := parent.ThreadTimestamp
+		replies, err := threads.get(ctx, src, channelID, ts)
+		if err != nil {
+			return nil, err
+		}
+		missing := broadcasts[ts]
+		for i, reply := range replies {
+			if reply.SubType != rslack.MsgSubTypeThreadBroadcast {
+				continue
+			}
+			if j, ok := missing[reply.Timestamp]; ok {
+				// An older edit can survive in only one of the chunks.
+				if reply.Edited != nil && (messages[j].Edited == nil || reply.Edited.Timestamp > messages[j].Edited.Timestamp) {
+					messages[j] = reply
+				} else {
+					replies[i] = messages[j]
+				}
+				delete(missing, reply.Timestamp)
+			} else {
+				messages = append(messages, reply)
+			}
+		}
+		if len(missing) > 0 {
+			for _, j := range missing {
+				replies = append(replies, messages[j])
+			}
+			sortMessages(replies)
+			threads[channelID+"\x00"+ts] = replies
+		}
 	}
 	sortMessages(messages)
 	return messages, nil
