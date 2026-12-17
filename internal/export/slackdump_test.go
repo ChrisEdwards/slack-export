@@ -153,6 +153,7 @@ func TestResumeArchive_CommandShape(t *testing.T) {
 	want := strings.Join([]string{
 		"resume",
 		"-threads",
+		"-files=false",
 		"-lookback", "p7d",
 		"-skip-stale-threads", "p21d",
 		"-skip-complete-threads",
@@ -335,7 +336,7 @@ func TestResumeArchive_ManyEntities(t *testing.T) {
 	if err != nil {
 		t.Fatalf("reading args: %v", err)
 	}
-	want := strings.Join(append([]string{"resume", "-threads", archiveDir}, entities...), "\n") + "\n"
+	want := strings.Join(append([]string{"resume", "-threads", "-files=false", archiveDir}, entities...), "\n") + "\n"
 	if string(got) != want {
 		t.Errorf("slackdump received %d lines, want %d", strings.Count(string(got), "\n"), len(entities)+3)
 	}

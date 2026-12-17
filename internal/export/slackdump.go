@@ -200,7 +200,7 @@ func ResumeArchive(
 	entityArgs []string,
 	opts ResumeOptions,
 ) error {
-	args := []string{"resume", "-threads"}
+	args := []string{"resume", "-threads", "-files=false"}
 	if opts.Lookback != "" {
 		args = append(args, "-lookback", toISODuration(opts.Lookback))
 	}

@@ -75,7 +75,7 @@ Re-run with `--force` to reconfigure anytime.
 slack-export sync
 ```
 
-On first run, `sync` bootstraps a local slackdump v4 database archive, then renders markdown files from that archive. Later runs use `slackdump resume -threads` to fetch new messages and late thread replies, then render the channel/day files for rows written by that resume.
+On first run, `sync` bootstraps a local slackdump v4 database archive, then renders markdown files from that archive. Later runs use `slackdump resume -threads -files=false` to fetch new messages and late thread replies, then render the channel/day files for rows written by that resume. Initial, daily and full syncs skip attachment downloads. Previously downloaded files remain on disk.
 
 Run `slack-export sync` daily (or add it to a cron job) to keep your logs up to date.
 
