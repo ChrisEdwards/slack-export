@@ -19,6 +19,27 @@ type memoryArchiveSource struct {
 	threads  map[string][]rslack.Message
 }
 
+func TestRenderChannelDate_UsesRequestedLocationAcrossDST(t *testing.T) {
+	// Spring forward in New York jumps from 01:59:59 to the 03:00 workday cutoff.
+	src := memoryArchiveSource{messages: map[string][]rslack.Message{
+		"C": {
+			{Msg: rslack.Msg{Timestamp: "1772953199.000000", Text: "before jump"}},
+			{Msg: rslack.Msg{Timestamp: "1772953200.000000", Text: "after jump"}},
+		},
+	}}
+	for _, zone := range []string{"America/New_York", "UTC", "America/New_York"} {
+		got, err := RenderChannelDate(context.Background(), src, RenderRequest{
+			ChannelID: "C", Date: "2026-03-08", Timezone: zone,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(got, "after jump") || strings.Contains(got, "before jump") != (zone == "UTC") {
+			t.Errorf("unexpected workday in %s: %s", zone, got)
+		}
+	}
+}
+
 func TestRenderSourceRange_WritesOnlyWhenContentChanges(t *testing.T) {
 	src := memoryArchiveSource{
 		channels: []rslack.Channel{{

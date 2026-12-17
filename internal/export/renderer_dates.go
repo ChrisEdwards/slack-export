@@ -10,6 +10,10 @@ func datesInRange(from, to, timezone string) ([]string, error) {
 	if err != nil {
 		return nil, fmt.Errorf("loading timezone: %w", err)
 	}
+	return datesInLocation(from, to, loc)
+}
+
+func datesInLocation(from, to string, loc *time.Location) ([]string, error) {
 	start, err := time.ParseInLocation("2006-01-02", from, loc)
 	if err != nil {
 		return nil, fmt.Errorf("parsing from date: %w", err)

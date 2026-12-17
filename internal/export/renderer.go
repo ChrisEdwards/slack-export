@@ -38,6 +38,14 @@ type RenderRequest struct {
 	ChannelName string
 }
 
+// renderDay shares the resolved location across all messages and replies.
+type renderDay struct {
+	Date        string
+	Location    *time.Location
+	ChannelID   string
+	ChannelName string
+}
+
 // LoadArchiveSource opens a slackdump v4 archive database source.
 func LoadArchiveSource(ctx context.Context, archiveDir string) (ArchiveSourceCloser, error) {
 	src, err := source.Load(ctx, archiveDir)
@@ -127,7 +135,11 @@ func renderSourceRange(
 	}
 	channels = filterRenderChannels(channels, channelIDs)
 
-	dates, err := datesInRange(from, to, timezone)
+	loc, err := time.LoadLocation(timezone)
+	if err != nil {
+		return 0, fmt.Errorf("loading timezone: %w", err)
+	}
+	dates, err := datesInLocation(from, to, loc)
 	if err != nil {
 		return 0, err
 	}
@@ -145,9 +157,9 @@ func renderSourceRange(
 		}
 		for _, date := range dates {
 			name := channelNames.fileName(ch)
-			content, err := renderChannelDateFromMessages(ctx, src, RenderRequest{
+			content, err := renderChannelDateFromMessages(ctx, src, renderDay{
 				Date:        date,
-				Timezone:    timezone,
+				Location:    loc,
 				ChannelID:   ch.ID,
 				ChannelName: name,
 			}, users, messages, threads)
@@ -182,10 +194,14 @@ func renderSourceTargets(
 	if err != nil {
 		return 0, fmt.Errorf("loading channels: %w", err)
 	}
+	loc, err := time.LoadLocation(timezone)
+	if err != nil {
+		return 0, fmt.Errorf("invalid timezone: %w", err)
+	}
 	targetDates := make(map[string][]string)
 	for _, target := range targets {
-		if _, _, err := GetDateBounds(target.date, timezone); err != nil {
-			return 0, err
+		if _, err := time.ParseInLocation(time.DateOnly, target.date, loc); err != nil {
+			return 0, fmt.Errorf("invalid date: %w", err)
 		}
 		targetDates[target.channelID] = append(targetDates[target.channelID], target.date)
 	}
@@ -205,9 +221,9 @@ func renderSourceTargets(
 		}
 		for _, date := range targetDates[ch.ID] {
 			name := channelNames.fileName(ch)
-			content, err := renderChannelDateFromMessages(ctx, src, RenderRequest{
+			content, err := renderChannelDateFromMessages(ctx, src, renderDay{
 				Date:        date,
-				Timezone:    timezone,
+				Location:    loc,
 				ChannelID:   ch.ID,
 				ChannelName: name,
 			}, users, messages, threads)
@@ -291,30 +307,30 @@ func RenderChannelDate(ctx context.Context, src ArchiveMessageSource, req Render
 	if err != nil {
 		return "", err
 	}
-	return renderChannelDate(ctx, src, req, users)
-}
-
-func renderChannelDate(ctx context.Context, src ArchiveMessageSource, req RenderRequest, users userLookup) (string, error) {
+	loc, err := time.LoadLocation(req.Timezone)
+	if err != nil {
+		return "", fmt.Errorf("invalid timezone: %w", err)
+	}
+	if _, err := time.ParseInLocation(time.DateOnly, req.Date, loc); err != nil {
+		return "", fmt.Errorf("invalid date: %w", err)
+	}
 	threads := make(threadMessageCache)
 	messages, err := loadChannelMessages(ctx, src, req.ChannelID, threads)
 	if err != nil {
 		return "", err
 	}
-	return renderChannelDateFromMessages(ctx, src, req, users, messages, threads)
+	day := renderDay{Date: req.Date, Location: loc, ChannelID: req.ChannelID, ChannelName: req.ChannelName}
+	return renderChannelDateFromMessages(ctx, src, day, users, messages, threads)
 }
 
 func renderChannelDateFromMessages(
 	ctx context.Context,
 	src ArchiveMessageSource,
-	req RenderRequest,
+	req renderDay,
 	users userLookup,
 	messages []rslack.Message,
 	threads threadMessageCache,
 ) (string, error) {
-	if _, _, err := GetDateBounds(req.Date, req.Timezone); err != nil {
-		return "", err
-	}
-
 	base, err := renderBaseSection(ctx, src, req, users, messages, threads)
 	if err != nil {
 		return "", err
@@ -406,14 +422,14 @@ func loadUsers(ctx context.Context, src ArchiveMessageSource) (userLookup, error
 func renderBaseSection(
 	ctx context.Context,
 	src ArchiveMessageSource,
-	req RenderRequest,
+	req renderDay,
 	users userLookup,
 	messages []rslack.Message,
 	threads threadMessageCache,
 ) (string, error) {
 	var out bytes.Buffer
 	for _, msg := range messages {
-		if !messageBelongsToDate(msg, req.Date, req.Timezone) {
+		if !messageBelongsToDate(msg, req.Date, req.Location) {
 			continue
 		}
 		writeMessage(&out, msg, "", users)
@@ -430,7 +446,7 @@ func writeSameDayReplies(
 	ctx context.Context,
 	out *bytes.Buffer,
 	src ArchiveMessageSource,
-	req RenderRequest,
+	req renderDay,
 	users userLookup,
 	parent rslack.Message,
 	threads threadMessageCache,
@@ -440,7 +456,7 @@ func writeSameDayReplies(
 		return err
 	}
 	for _, reply := range thread {
-		if reply.Timestamp == parent.Timestamp || !messageBelongsToDate(reply, req.Date, req.Timezone) {
+		if reply.Timestamp == parent.Timestamp || !messageBelongsToDate(reply, req.Date, req.Location) {
 			continue
 		}
 		writeMessage(out, reply, "|   ", users)
@@ -451,7 +467,7 @@ func writeSameDayReplies(
 func renderContinuations(
 	ctx context.Context,
 	src ArchiveMessageSource,
-	req RenderRequest,
+	req renderDay,
 	users userLookup,
 	messages []rslack.Message,
 	threads threadMessageCache,
@@ -461,7 +477,7 @@ func renderContinuations(
 		if !isThreadParent(parent) {
 			continue
 		}
-		parentDate, err := messageWorkDate(parent, req.Timezone)
+		parentDate, err := messageWorkDate(parent, req.Location)
 		if err != nil {
 			return "", err
 		}
@@ -509,7 +525,7 @@ func renderContinuations(
 func continuationForThread(
 	ctx context.Context,
 	src ArchiveMessageSource,
-	req RenderRequest,
+	req renderDay,
 	parent rslack.Message,
 	parentDate string,
 	threads threadMessageCache,
@@ -525,7 +541,7 @@ func continuationForThread(
 		if reply.Timestamp == parent.Timestamp || reply.SubType == rslack.MsgSubTypeThreadBroadcast {
 			continue
 		}
-		if !messageBelongsToDate(reply, req.Date, req.Timezone) {
+		if !messageBelongsToDate(reply, req.Date, req.Location) {
 			continue
 		}
 		ts, err := parseSlackTimestamp(reply.Timestamp)
@@ -595,17 +611,13 @@ func isThreadParent(msg rslack.Message) bool {
 	return msg.ThreadTimestamp != "" && msg.ThreadTimestamp == msg.Timestamp && msg.ReplyCount > 0
 }
 
-func messageBelongsToDate(msg rslack.Message, date, timezone string) bool {
-	workDate, err := messageWorkDate(msg, timezone)
+func messageBelongsToDate(msg rslack.Message, date string, loc *time.Location) bool {
+	workDate, err := messageWorkDate(msg, loc)
 	return err == nil && workDate == date
 }
 
-func messageWorkDate(msg rslack.Message, timezone string) (string, error) {
+func messageWorkDate(msg rslack.Message, loc *time.Location) (string, error) {
 	ts, err := parseSlackTimestamp(msg.Timestamp)
-	if err != nil {
-		return "", err
-	}
-	loc, err := time.LoadLocation(timezone)
 	if err != nil {
 		return "", err
 	}
