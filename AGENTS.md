@@ -271,6 +271,8 @@ You are not just writing code. You are shaping the future of this project. The p
 Fight entropy. Leave the codebase better than you found it.
 
 ## Slackdump
+Before upgrading Slackdump or reviewing a version bump, use the [upgrade-slackdump skill](.agents/skills/upgrade-slackdump/SKILL.md). The external CLI writes the archive and the Go reader embedded in slack-export renders it. Verify them together.
+
 You have access to the slackdump codebase at `../slackdump`
 
 ---
