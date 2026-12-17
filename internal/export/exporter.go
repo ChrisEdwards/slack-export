@@ -13,7 +13,6 @@ import (
 	"github.com/chrisedwards/slack-export/internal/channels"
 	"github.com/chrisedwards/slack-export/internal/config"
 	"github.com/chrisedwards/slack-export/internal/slack"
-	"github.com/rusq/slackdump/v4/source"
 )
 
 // Exporter orchestrates the export workflow for Slack channels.
@@ -143,168 +142,147 @@ func (e *Exporter) ExportRange(ctx context.Context, from, to string) error {
 }
 
 // Sync refreshes the persistent archive and renders changed markdown files.
-func (e *Exporter) Sync(ctx context.Context, now time.Time, syncOpts SyncOptions) error {
-	archiveDir, err := e.ArchiveDir()
+func (e *Exporter) Sync(ctx context.Context, now time.Time, opts SyncOptions) (err error) {
+	stats := syncStats{start: time.Now(), full: opts.Full, refresh: "none", render: "none"}
+	defer func() { stats.report(err) }()
+	dir, err := e.ArchiveDir()
 	if err != nil {
 		return err
 	}
-	lock, acquired, err := acquireArchiveLock(archiveDir)
+	lock, acquired, err := acquireArchiveLock(dir)
 	if err != nil {
 		return err
 	}
 	if !acquired {
-		if syncOpts.Full {
+		if opts.Full {
 			return errors.New("archive refresh already in progress")
 		}
 		fmt.Println("refresh/render skipped, sweep active")
+		stats.render = "locked"
 		return nil
 	}
 	defer func() { _ = lock.Release() }()
-	if !syncOpts.Full {
-		warnIfSweepStale(archiveDir, now)
+	if !opts.Full {
+		warnIfSweepStale(dir, now)
 	}
 
-	tracked, err := e.trackedChannels(ctx)
+	snapshot, err := e.trackedChannels(ctx, &stats)
 	if err != nil {
 		return err
 	}
+	tracked := snapshot.channels
+	stats.channels = len(tracked)
 	if len(tracked) == 0 {
 		fmt.Println("No tracked channels found")
 		return nil
 	}
-
-	ids := channelIDs(tracked)
-	renderIDs := ids
-	var renderTargets []renderTarget
-
-	if !archiveExists(archiveDir) {
-		seedDate, err := e.seedDate(now)
-		if err != nil {
-			return err
-		}
-		seedStart, _, err := GetDateBounds(seedDate, e.cfg.Timezone)
-		if err != nil {
-			return fmt.Errorf("calculating seed date bounds: %w", err)
-		}
-		fmt.Printf("Bootstrapping archive from %s into %s\n", seedDate, archiveDir)
-		apiConfigPath := ""
-		if syncOpts.Full {
-			apiConfigPath, err = writeSweepAPIConfig(archiveDir)
-			if err != nil {
-				return err
-			}
-		}
-		if err := BootstrapArchive(ctx, e.slackdump, archiveDir, ids, seedStart, apiConfigPath); err != nil {
-			return fmt.Errorf("bootstrapping archive: %w", err)
-		}
-		if err := markSweepSuccess(archiveDir, now); err != nil {
-			return err
-		}
-	} else {
-		opts, err := e.resumeOptions(archiveDir, syncOpts)
-		if err != nil {
-			return err
-		}
-		resume, err := e.resumeArchive(ctx, archiveDir, tracked, now, opts)
-		if err != nil {
-			return err
-		}
-		renderTargets = resume.renderTargets
+	bootstrap := !archiveExists(dir)
+	previous, err := loadRenderCheckpoint(dir, bootstrap)
+	if err != nil {
+		return err
 	}
-	if err := saveChannelNames(archiveDir, tracked); err != nil {
+	if bootstrap {
+		stats.refresh = "bootstrap"
+		err = e.bootstrap(ctx, dir, channelIDs(tracked), now, opts, &stats)
+	} else {
+		err = e.resumeArchive(ctx, dir, tracked, snapshot.counts, opts, &stats)
+	}
+	if err != nil {
+		return err
+	}
+	if bootstrap || opts.Full {
+		if err := markSweepSuccess(dir, now); err != nil {
+			return err
+		}
+	}
+	if err := saveChannelNames(dir, tracked); err != nil {
 		return fmt.Errorf("saving channel names: %w", err)
 	}
+	return e.renderSync(ctx, dir, snapshot, now, previous, bootstrap, &stats)
+}
 
-	if renderTargets != nil {
-		writes, err := RenderArchiveTargets(ctx, archiveDir, e.cfg.OutputDir, e.cfg.Timezone, renderTargets)
+func (e *Exporter) bootstrap(
+	ctx context.Context, dir string, ids []string, now time.Time, opts SyncOptions, stats *syncStats,
+) error {
+	seed, err := e.seedDate(now)
+	if err != nil {
+		return err
+	}
+	start, _, err := GetDateBounds(seed, e.cfg.Timezone)
+	if err != nil {
+		return err
+	}
+	fmt.Printf("Bootstrapping archive from %s into %s\n", seed, dir)
+	var apiConfig string
+	if opts.Full {
+		apiConfig, err = writeSweepAPIConfig(dir)
 		if err != nil {
 			return err
 		}
-		from, to := renderTargetDateRange(renderTargets)
-		if from == "" {
-			fmt.Println("Rendered changed archive rows (0 changed file(s))")
-		} else {
-			fmt.Printf("Rendered changed archive rows for %s through %s (%d changed file(s))\n", from, to, writes)
-		}
-		return nil
 	}
-
-	from, to, err := e.renderWindow(now)
-	if err != nil {
-		return err
-	}
-	if len(renderIDs) == 0 {
-		fmt.Printf("Rendered %s through %s (0 changed file(s))\n", from, to)
-		return nil
-	}
-	writes, err := RenderArchiveRangeForChannels(ctx, archiveDir, e.cfg.OutputDir, from, to, e.cfg.Timezone, renderIDs)
-	if err != nil {
-		return err
-	}
-	fmt.Printf("Rendered %s through %s (%d changed file(s))\n", from, to, writes)
-	return nil
-}
-
-type resumeResult struct {
-	renderTargets []renderTarget
+	defer measure(&stats.slackdump)()
+	return BootstrapArchive(ctx, e.slackdump, dir, ids, start, apiConfig)
 }
 
 func (e *Exporter) resumeArchive(
-	ctx context.Context,
-	archiveDir string,
-	tracked []slack.Channel,
-	now time.Time,
-	opts ResumeOptions,
-) (resumeResult, error) {
-	result := resumeResult{}
-	resumeArgs, hasWork, err := e.resumeArgs(ctx, archiveDir, tracked, opts)
+	ctx context.Context, dir string, tracked []slack.Channel, counts *slack.CountsResponse,
+	syncOpts SyncOptions, stats *syncStats,
+) error {
+	opts, err := e.resumeOptions(dir, syncOpts)
 	if err != nil {
-		return result, err
+		return err
+	}
+	start := time.Now()
+	args, hasWork, err := resumeArgs(ctx, dir, tracked, counts, opts)
+	stats.scoping = time.Since(start)
+	if err != nil {
+		return err
 	}
 	if !hasWork {
+		stats.refresh = "current"
 		fmt.Println("Archive already current")
-		return result, nil
+		return nil
 	}
-
-	if len(resumeArgs) == 0 {
-		fmt.Println("Resuming archive with existing checkpoints")
-	} else {
-		fmt.Printf("Resuming archive with %d scoped entity arg(s)\n", len(resumeArgs))
+	stats.refresh = "resume"
+	fmt.Printf("Resuming archive with %d scoped entity arg(s)\n", len(args))
+	defer measure(&stats.slackdump)()
+	if err := ResumeArchive(ctx, e.slackdump, dir, args, opts); err != nil {
+		return fmt.Errorf("resuming archive: %w", err)
 	}
-	if err := ResumeArchive(ctx, e.slackdump, archiveDir, resumeArgs, opts); err != nil {
-		return result, fmt.Errorf("resuming archive: %w", err)
-	}
-	if opts.Dedupe {
-		if err := markSweepSuccess(archiveDir, now); err != nil {
-			return result, err
-		}
-	}
-	targets, err := writtenResumeRenderTargets(archiveDir, e.cfg.Timezone)
-	if err != nil {
-		return result, fmt.Errorf("loading written resume render targets: %w", err)
-	}
-	result.renderTargets = targets
-	return result, nil
+	return nil
 }
 
-func (e *Exporter) trackedChannels(ctx context.Context) ([]slack.Channel, error) {
+type discovery struct {
+	channels []slack.Channel
+	counts   *slack.CountsResponse
+	users    slack.UserIndex
+}
+
+func (e *Exporter) trackedChannels(ctx context.Context, stats *syncStats) (*discovery, error) {
+	start := time.Now()
 	userIndex, err := e.edgeClient.FetchUsers(ctx)
+	stats.users = time.Since(start)
 	if err != nil {
 		return nil, fmt.Errorf("fetching users: %w", err)
 	}
+	defer measure(&stats.discovery)()
 	cache := slack.NewUserCache(slack.DefaultCachePath())
 	if err := cache.Load(); err != nil {
 		return nil, fmt.Errorf("loading user cache: %w", err)
 	}
 	resolver := slack.NewUserResolver(userIndex, cache, e.edgeClient)
-	allChannels, err := e.edgeClient.GetActiveChannelsWithResolver(ctx, time.Time{}, resolver)
+	all, counts, err := e.edgeClient.ChannelsAndCounts(ctx, time.Time{}, resolver)
 	if err != nil {
 		return nil, fmt.Errorf("getting active channels: %w", err)
 	}
 	if err := cache.Save(); err != nil {
 		fmt.Fprintf(os.Stderr, "Warning: failed to save user cache: %v\n", err)
 	}
-	return channels.FilterChannels(allChannels, e.cfg.Include, e.cfg.Exclude), nil
+	return &discovery{
+		channels: channels.FilterChannels(all, e.cfg.Include, e.cfg.Exclude),
+		counts:   counts,
+		users:    userIndex,
+	}, nil
 }
 
 func (e *Exporter) resumeOptions(archiveDir string, syncOpts SyncOptions) (ResumeOptions, error) {
@@ -326,50 +304,6 @@ func (e *Exporter) resumeOptions(archiveDir string, syncOpts SyncOptions) (Resum
 		SkipStaleThreads:    e.cfg.SkipStaleThreads,
 		SkipCompleteThreads: e.cfg.SkipCompleteThreads,
 	}, nil
-}
-
-func (e *Exporter) scopedResumeArgs(ctx context.Context, archiveDir string, tracked []slack.Channel) ([]string, bool) {
-	counts, err := e.edgeClient.ClientCounts(ctx)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "Warning: counts scoping failed; skipping archive resume to avoid an unscoped Slackdump run: %v\n", err)
-		return nil, false
-	}
-	src, err := source.Load(ctx, archiveDir)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "Warning: archive checkpoint load failed; skipping archive resume to avoid an unscoped Slackdump run: %v\n", err)
-		return nil, false
-	}
-	defer func() { _ = src.Close() }()
-
-	latest, err := src.Latest(ctx)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "Warning: archive checkpoint read failed; skipping archive resume to avoid an unscoped Slackdump run: %v\n", err)
-		return nil, false
-	}
-
-	checkpoints := make(map[string]time.Time, len(latest))
-	for link, ts := range latest {
-		key := fmt.Sprint(link)
-		if !strings.Contains(key, ":") {
-			checkpoints[key] = ts
-		}
-	}
-
-	countLatest := countsLatestByID(counts)
-	coverageStart, err := archiveCoverageStart(archiveDir)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "Warning: archive coverage read failed; skipping archive resume to avoid an unbounded Slackdump run: %v\n", err)
-		return nil, false
-	}
-	if coverageStart.IsZero() {
-		fmt.Fprintln(os.Stderr, "Warning: archive coverage start unknown; skipping archive resume to avoid an unbounded Slackdump run")
-		return nil, false
-	}
-	movedIDs := movedResumeChannelIDs(tracked, checkpoints, countLatest, coverageStart)
-	if len(movedIDs) == 0 {
-		return nil, false
-	}
-	return scopedResumeArgsFromLatest(tracked, latest, checkpoints, movedIDs, coverageStart), true
 }
 
 func scopedResumeArgsFromLatest[K interface {

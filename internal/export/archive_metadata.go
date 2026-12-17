@@ -42,7 +42,19 @@ func archiveCoverageStart(archiveDir string) (time.Time, error) {
 	return parseArchiveTimestamp(raw.String)
 }
 
-func writtenResumeRenderTargets(archiveDir, timezone string) ([]renderTarget, error) {
+func lastFinishedSession(archiveDir string) (int64, error) {
+	db, err := sql.Open("sqlite", filepath.Join(archiveDir, source.DefaultDBFile))
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = db.Close() }()
+	var id int64
+	err = db.QueryRow("SELECT COALESCE(MAX(ID), 0) FROM SESSION WHERE FINISHED = 1").Scan(&id)
+	return id, err
+}
+
+// Include every completed resume since the last successful render, even after a failed run.
+func writtenResumeRenderTargets(archiveDir, timezone string, since int64) ([]renderTarget, error) {
 	loc, err := time.LoadLocation(timezone)
 	if err != nil {
 		return nil, fmt.Errorf("loading timezone: %w", err)
@@ -54,24 +66,17 @@ func writtenResumeRenderTargets(archiveDir, timezone string) ([]renderTarget, er
 	defer func() { _ = db.Close() }()
 
 	rows, err := db.Query(`
-		WITH latest_resume AS (
-			SELECT ID
-			FROM SESSION
-			WHERE MODE = 'resume'
-			  AND FINISHED = 1
-			ORDER BY ID DESC
-			LIMIT 1
-		)
 		SELECT DISTINCT M.CHANNEL_ID, M.TS
 		FROM MESSAGE M
 		JOIN CHUNK C ON C.ID = M.CHUNK_ID
-		JOIN latest_resume S ON S.ID = C.SESSION_ID
-		WHERE M.CHANNEL_ID IS NOT NULL
+		JOIN SESSION S ON S.ID = C.SESSION_ID
+		WHERE S.ID > ? AND S.FINISHED = 1 AND S.MODE = 'resume'
+		  AND M.CHANNEL_ID IS NOT NULL
 		  AND TRIM(M.CHANNEL_ID) <> ''
 		  AND M.TS IS NOT NULL
 		  AND TRIM(M.TS) <> ''
 		ORDER BY M.CHANNEL_ID, M.TS
-	`)
+	`, since)
 	if err != nil {
 		return nil, err
 	}

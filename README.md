@@ -79,6 +79,10 @@ On first run, `sync` bootstraps a local slackdump v4 database archive, then rend
 
 Run `slack-export sync` daily (or add it to a cron job) to keep your logs up to date.
 
+Each sync uses one fresh `client.counts` response for discovery and resume selection. The first run after upgrading renders the lookback window and saves a session ID and digest in `.slack-export-render.json` inside the workspace archive. A quiet run can then skip rendering. Changes to the window, configuration, user or channel names, or Markdown files within that window trigger a repair render. After a failed render the next sync retries outstanding dates, including older thread updates. Use `slack-export render --full` to restore older files outside the lookback.
+
+Look for `sync_timing` on stderr. `refresh=current` means no Slackdump request was needed. `refresh=resume render=skip` means a refresh ran but no render was needed. `targets` counts channel/date pairs and `writes` counts changed files. Timings in milliseconds cover user lookup, channel discovery, checkpoint selection, Slackdump including retries, render planning, rendering and overall sync. CLI startup and authentication happen before this timer starts.
+
 Run `slack-export sync --full` from a separate off-hours schedule for the bounded full sweep. Full sweeps use a 90-day lookback, revisit stale threads up to 90 days, dedupe the archive, and render the rows that sweep wrote. Daily and full syncs share an archive lock; if a full sweep is active, a daily sync skips refresh and render instead of emitting partial markdown.
 
 ### Backfilling history

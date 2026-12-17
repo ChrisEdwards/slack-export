@@ -517,7 +517,7 @@ func TestMarkSweepSuccess_WritesLastSuccessHealthMarker(t *testing.T) {
 	}
 }
 
-func TestWrittenResumeRenderTargets_UsesLatestFinishedResumeMessageDates(t *testing.T) {
+func TestWrittenResumeRenderTargets_ReplaysFinishedSessionsAfterCheckpoint(t *testing.T) {
 	archiveDir := t.TempDir()
 	db := openTestArchiveDB(t, archiveDir)
 	defer func() { _ = db.Close() }()
@@ -564,7 +564,7 @@ func TestWrittenResumeRenderTargets_UsesLatestFinishedResumeMessageDates(t *test
 			(5, 31, 'C_BETA', '1783094460.000000', 0, '{}')
 	`)
 
-	got, err := writtenResumeRenderTargets(archiveDir, "America/Chicago")
+	got, err := writtenResumeRenderTargets(archiveDir, "America/Chicago", 1)
 	if err != nil {
 		t.Fatalf("writtenResumeRenderTargets() error = %v", err)
 	}
@@ -575,6 +575,10 @@ func TestWrittenResumeRenderTargets_UsesLatestFinishedResumeMessageDates(t *test
 	}
 	if strings.Join(renderTargetsForTest(got), "|") != strings.Join(renderTargetsForTest(want), "|") {
 		t.Fatalf("writtenResumeRenderTargets() = %v, want %v", got, want)
+	}
+	retry, err := writtenResumeRenderTargets(archiveDir, "America/Chicago", 0)
+	if err != nil || len(retry) != 4 || retry[3].channelID != "C_OLD" {
+		t.Fatalf("retry should recover old rows and ignore unfinished ones: %v %v", retry, err)
 	}
 }
 

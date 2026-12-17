@@ -495,14 +495,24 @@ func (c *EdgeClient) GetActiveChannelsWithResolver(
 	since time.Time,
 	resolver *UserResolver,
 ) ([]Channel, error) {
+	channels, _, err := c.ChannelsAndCounts(ctx, since, resolver)
+	return channels, err
+}
+
+// ChannelsAndCounts keeps the raw thread activity from the same snapshot used for discovery.
+func (c *EdgeClient) ChannelsAndCounts(
+	ctx context.Context,
+	since time.Time,
+	resolver *UserResolver,
+) ([]Channel, *CountsResponse, error) {
 	boot, err := c.ClientUserBoot(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("userBoot: %w", err)
+		return nil, nil, fmt.Errorf("userBoot: %w", err)
 	}
 
 	counts, err := c.ClientCounts(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("counts: %w", err)
+		return nil, nil, fmt.Errorf("counts: %w", err)
 	}
 
 	latestByID := buildTimestampLookup(counts)
@@ -539,7 +549,7 @@ func (c *EdgeClient) GetActiveChannelsWithResolver(
 
 		name, err := resolveDMNameWithResolver(ctx, im.User, resolver)
 		if err != nil {
-			return nil, fmt.Errorf("resolving DM user %s: %w", im.User, err)
+			return nil, nil, fmt.Errorf("resolving DM user %s: %w", im.User, err)
 		}
 
 		active = append(active, Channel{
@@ -550,7 +560,7 @@ func (c *EdgeClient) GetActiveChannelsWithResolver(
 		})
 	}
 
-	return active, nil
+	return active, counts, nil
 }
 
 // resolveDMNameWithResolver generates a DM channel name using the UserResolver.

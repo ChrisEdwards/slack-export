@@ -10,39 +10,43 @@ import (
 	"github.com/rusq/slackdump/v4/source"
 )
 
-func (e *Exporter) resumeArgs(
+func resumeArgs(
 	ctx context.Context,
 	archiveDir string,
 	tracked []slack.Channel,
+	counts *slack.CountsResponse,
 	opts ResumeOptions,
 ) ([]string, bool, error) {
-	if opts.Dedupe {
-		args, err := fullSweepResumeArgs(ctx, archiveDir, tracked)
-		return args, true, err
-	}
-	args, hasWork := e.scopedResumeArgs(ctx, archiveDir, tracked)
-	return args, hasWork, nil
-}
-
-func fullSweepResumeArgs(ctx context.Context, archiveDir string, tracked []slack.Channel) ([]string, error) {
 	src, err := source.Load(ctx, archiveDir)
 	if err != nil {
-		return nil, fmt.Errorf("loading archive checkpoints for full sweep: %w", err)
+		return nil, false, fmt.Errorf("loading archive checkpoints: %w", err)
 	}
 	defer func() { _ = src.Close() }()
 
 	latest, err := src.Latest(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("reading archive checkpoints for full sweep: %w", err)
+		return nil, false, fmt.Errorf("reading archive checkpoints: %w", err)
 	}
 	coverageStart, err := archiveCoverageStart(archiveDir)
 	if err != nil {
-		return nil, fmt.Errorf("reading archive coverage for full sweep: %w", err)
+		return nil, false, fmt.Errorf("reading archive coverage: %w", err)
 	}
 	if coverageStart.IsZero() {
-		return nil, fmt.Errorf("archive coverage start unknown; refusing unbounded full sweep")
+		return nil, false, fmt.Errorf("archive coverage start unknown; refusing unbounded resume")
 	}
-	return fullSweepResumeArgsFromLatest(tracked, latest, coverageStart), nil
+	if opts.Dedupe {
+		return fullSweepResumeArgsFromLatest(tracked, latest, coverageStart), true, nil
+	}
+	checkpoints := make(map[string]time.Time)
+	for link, ts := range latest {
+		key := fmt.Sprint(link)
+		if !strings.Contains(key, ":") {
+			checkpoints[key] = ts
+		}
+	}
+	moved := movedResumeChannelIDs(tracked, checkpoints, countsLatestByID(counts), coverageStart)
+	args := scopedResumeArgsFromLatest(tracked, latest, checkpoints, moved, coverageStart)
+	return args, len(moved) > 0, nil
 }
 
 func fullSweepResumeArgsFromLatest[K interface {
