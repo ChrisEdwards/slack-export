@@ -98,6 +98,7 @@ main() {
 
     mv "slack-export${BINARY_EXT}" "${INSTALL_DIR}/"
     mv "slackdump${BINARY_EXT}" "${INSTALL_DIR}/"
+    "${INSTALL_DIR}/slackdump${BINARY_EXT}" version 2>&1 | head -n 1
 
     echo ""
 

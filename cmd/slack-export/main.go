@@ -24,7 +24,7 @@ import (
 
 // Version information, injected at build time via ldflags.
 var (
-	Version   = "0.2.5"
+	Version   = "0.3.0"
 	Build     = "unknown"
 	BuildTime = "unknown"
 )
@@ -411,11 +411,12 @@ func initStepSlackdump() error {
 		return fmt.Errorf("prompt failed: %w", err)
 	}
 
-	const slackdumpPackage = "github.com/rusq/slackdump/v4/cmd/slackdump@v4.6.0"
+	const slackdumpPackage = "github.com/rusq/slackdump/v4/cmd/slackdump@v" + export.MinSlackdumpVersion
+	const versionFlags = "-X main.version=" + export.MinSlackdumpVersion
 	if !install {
 		fmt.Println()
 		fmt.Println("To install slackdump manually, run:")
-		fmt.Println("  go install " + slackdumpPackage)
+		fmt.Printf("  go install -ldflags=%q %s\n", versionFlags, slackdumpPackage)
 		fmt.Println()
 		fmt.Println("Make sure $GOPATH/bin is in your PATH.")
 		return errors.New("slackdump required but not installed")
@@ -425,7 +426,7 @@ func initStepSlackdump() error {
 	fmt.Println()
 	fmt.Println("Installing slackdump...")
 
-	cmd := exec.Command("go", "install", slackdumpPackage)
+	cmd := exec.Command("go", "install", "-ldflags="+versionFlags, slackdumpPackage)
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr
 

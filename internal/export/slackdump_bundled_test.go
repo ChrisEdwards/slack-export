@@ -88,7 +88,7 @@ func TestFindSlackdump_UsesPathWhenVersionSufficientAndNoBundled(t *testing.T) {
 	pathDir := t.TempDir()
 	pathBin := filepath.Join(pathDir, "slackdump")
 	script := `#!/bin/sh
-echo "Slackdump 4.4.1 (commit: test1234) built on: 2026-07-01"
+echo "Slackdump 4.6.0 (commit: test1234) built on: 2026-12-04"
 `
 	if err := os.WriteFile(pathBin, []byte(script), 0755); err != nil {
 		t.Fatal(err)
@@ -114,11 +114,11 @@ func TestFindSlackdump_SystemVersionSufficient(t *testing.T) {
 		t.Skip("shell scripts not supported on Windows")
 	}
 
-	// Create a mock slackdump that reports version 4.4.1 (at minimum)
+	// Create a mock slackdump at the minimum version.
 	pathDir := t.TempDir()
 	mockBin := filepath.Join(pathDir, "slackdump")
 	script := `#!/bin/sh
-echo "Slackdump 4.4.1 (commit: test1234) built on: 2026-07-01"
+echo "Slackdump 4.6.0 (commit: test1234) built on: 2026-12-04"
 `
 	if err := os.WriteFile(mockBin, []byte(script), 0755); err != nil {
 		t.Fatal(err)
@@ -151,11 +151,11 @@ func TestFindSlackdump_SystemVersionInsufficient(t *testing.T) {
 		t.Skip("shell scripts not supported on Windows")
 	}
 
-	// Create a mock slackdump that reports version 4.4.0 (below minimum)
+	// An older installation on PATH must not shadow the bundled writer.
 	pathDir := t.TempDir()
 	mockBin := filepath.Join(pathDir, "slackdump")
 	script := `#!/bin/sh
-echo "Slackdump 4.4.0 (commit: old12345) built on: 2026-06-01"
+echo "Slackdump 4.4.1 (commit: old12345) built on: 2026-07-01"
 `
 	if err := os.WriteFile(mockBin, []byte(script), 0755); err != nil {
 		t.Fatal(err)

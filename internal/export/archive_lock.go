@@ -1,11 +1,9 @@
 package export
 
 import (
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
-	"syscall"
 )
 
 type archiveLock struct {
@@ -17,14 +15,19 @@ func acquireArchiveLock(archiveDir string) (*archiveLock, bool, error) {
 	if err := os.MkdirAll(filepath.Dir(lockPath), 0750); err != nil {
 		return nil, false, fmt.Errorf("creating lock directory: %w", err)
 	}
-	fd, err := syscall.Open(lockPath, syscall.O_CREAT|syscall.O_RDWR|syscall.O_CLOEXEC, 0600)
+	root, err := os.OpenRoot(filepath.Dir(lockPath))
+	if err != nil {
+		return nil, false, fmt.Errorf("opening lock directory: %w", err)
+	}
+	defer func() { _ = root.Close() }()
+	file, err := root.OpenFile(filepath.Base(lockPath), os.O_CREATE|os.O_RDWR, 0600)
 	if err != nil {
 		return nil, false, fmt.Errorf("opening archive lock: %w", err)
 	}
-	file := os.NewFile(uintptr(fd), lockPath)
-	if err := syscall.Flock(int(file.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+	acquired, err := tryArchiveLock(file)
+	if !acquired {
 		_ = file.Close()
-		if errors.Is(err, syscall.EWOULDBLOCK) || errors.Is(err, syscall.EAGAIN) {
+		if err == nil {
 			return nil, false, nil
 		}
 		return nil, false, fmt.Errorf("locking archive: %w", err)
@@ -39,7 +42,7 @@ func (l *archiveLock) Release() error {
 	file := l.file
 	l.file = nil
 	var unlockErr error
-	if err := syscall.Flock(int(file.Fd()), syscall.LOCK_UN); err != nil {
+	if err := unlockArchive(file); err != nil {
 		unlockErr = fmt.Errorf("unlocking archive: %w", err)
 	}
 	if err := file.Close(); err != nil && unlockErr == nil {

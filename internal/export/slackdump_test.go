@@ -20,7 +20,7 @@ func TestFindSlackdump_FromPATH(t *testing.T) {
 	tmpDir := t.TempDir()
 	fakeBin := filepath.Join(tmpDir, "slackdump")
 	script := `#!/bin/sh
-echo "Slackdump 4.4.1 (commit: test1234) built on: 2026-07-01"
+echo "Slackdump 4.6.0 (commit: test1234) built on: 2026-12-04"
 `
 	if err := os.WriteFile(fakeBin, []byte(script), 0755); err != nil {
 		t.Fatal(err)

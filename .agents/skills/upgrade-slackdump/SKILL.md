@@ -10,7 +10,7 @@ Slackdump writes SQLite through an external executable. The exporter reads it th
 ## Align the versions
 
 1. Check the target tag, upstream migrations, reader queries and release notes. Verify the revision of any local upstream checkout. Check the target CLI's `help resume` and `help tools dedupe` for flag changes.
-2. Update `github.com/rusq/slackdump/v4` in `go.mod`, run `go mod tidy` and inspect `go.sum` and dependency changes. Match the release checkout in `.github/workflows/release.yml`, the install command in `cmd/slack-export/main.go` and the manual instructions in `README.md`.
+2. Update `github.com/rusq/slackdump/v4` in `go.mod`, run `go mod tidy` and inspect `go.sum` and dependency changes. The release workflow derives the CLI tag from that module and checks both binaries before publishing. Match the install command in `cmd/slack-export/main.go` and the manual instructions in `README.md`. Verify the published pair with `INSTALL_DIR="$(mktemp -d)" sh install.sh` and inspect the reported versions.
 3. Review `MinSlackdumpVersion` in `internal/export/slackdump.go` separately. It controls which PATH binaries qualify. Raise it and adjust selection tests only if compatibility requires it. Check the fallback beside the executable, especially when `slackdump version` reports an unknown development build.
 4. Confirm bootstrap, daily resume and full sweeps still pass `-files=false`. Preserve thread fetching, scoped entity lists via `@file` and the distinction between daily sync and full-sweep dedupe. Run `make check-test` and `make build`. Inspect the reader with `go version -m ./slack-export` and the actual CLI with `slackdump version` or `go version -m` on its path.
 

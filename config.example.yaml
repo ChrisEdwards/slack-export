@@ -10,7 +10,7 @@
 # Example: SLACK_EXPORT_OUTPUT_DIR=/path/to/logs
 
 # Directory where exported logs are written.
-# Each channel gets a subdirectory with dated markdown files.
+# Each date gets a subdirectory with one Markdown file per active channel.
 # Default: ./slack-logs
 output_dir: ./slack-logs
 

@@ -46,6 +46,20 @@ curl -fsSL https://raw.githubusercontent.com/ChrisEdwards/slack-export/main/inst
 
 See [Alternative Installation](#alternative-installation) for manual download or building from source.
 
+### Upgrading to v0.3.0
+
+Pause scheduled syncs and back up your workspace archive before the first run. The installer downloads one release archive containing both executables. Keep them together when upgrading manually. Both the bundled Slackdump CLI and the reader inside slack-export use **Slackdump 4.6.0**.
+
+```bash
+slack-export --version
+slackdump version
+slack-export sync
+```
+
+slack-export checks PATH for Slackdump 4.6.0 or newer, then falls back to the executable beside slack-export. Put the installation directory first on PATH to use the packaged pair. If you previously deduplicated the archive, run `slack-export render --full` once to restore any older broadcast replies missing from Markdown.
+
+Daily syncs no longer run deduplication. Schedule `slack-export sync --full` separately to refresh a bounded window and remove exact duplicates after a successful resume. It preserves differing message versions. It does not remove previously downloaded attachments or guarantee a smaller SQLite file.
+
 ## Getting Started
 
 ### 1. Authenticate with Slack
@@ -340,10 +354,10 @@ The user cache stores information about external Slack Connect users to avoid re
 
 ## How It Works
 
-1. **Channel Discovery**: Uses Slack's Edge API to find tracked channels and resolve DM names.
-2. **Archive Refresh**: Uses slackdump v4 `archive` and `resume -threads` to maintain a persistent SQLite archive.
-3. **Counts Scoping**: Uses Slack `client.counts` activity timestamps to skip channels that have not moved since the archive checkpoint.
-4. **Rendering**: Reads the archive database in-process and writes dated markdown files only when bytes change.
+1. Discover channels, resolve DM names, and apply include and exclude patterns.
+2. Compare Slack activity timestamps with local checkpoints to select channels for daily sync.
+3. Run Slackdump with thread fetching enabled and attachment downloads disabled. Large channel and thread lists travel in a temporary file to avoid command-line size limits.
+4. Read SQLite with the embedded Slackdump reader. Reconstruct broadcast replies from surviving copies after exact deduplication and write only changed Markdown files.
 
 Thread replies are bucketed by the day they were posted. If a reply belongs to a thread started on an earlier day, it appears at the end of the reply-day file:
 
@@ -361,16 +375,6 @@ Lines marked [context] are repeated from the original day for readability.
 |   > Bob [U456] @ 03/07/2026 12:01:00 Z:
 |   Late reply text.
 ```
-
-2. **User Resolution**: Fetches workspace users and resolves DM names to human-readable usernames. External Slack Connect users are looked up via the `users.info` API and cached to disk.
-
-3. **Filtering**: Applies include/exclude glob patterns to the channel list.
-
-4. **Export**: Calls slackdump to archive messages for the specified time range. If you have slackdump >= 3.1.13 installed on your system, slack-export uses it automatically. Otherwise, it uses the bundled version.
-
-5. **Format**: Uses slackdump's `convert` command to transform the archive into readable text.
-
-6. **Organize**: Extracts and renames files into the dated directory structure.
 
 ## Troubleshooting
 
@@ -406,13 +410,9 @@ If a DM appears as `dm_U015ANT8LLD` instead of `dm_alice`, the user couldn't be 
 
 The user cache at `~/.cache/slack-export/users.json` can be manually edited if needed.
 
-## Known Issues
+### Missing thread updates
 
-### Thread replies only appear on the thread's creation date
-
-Slack threads are exported on the date the thread was created, not when replies are added. If someone replies to a thread days later, that reply will not appear in the export for the reply date - it remains with the original thread's date.
-
-This is a limitation of how slackdump organizes thread data.
+Check the file for the day the reply was posted. Use `sync --full` for a 90-day sweep. This still skips threads that appear complete. To check for edits in those threads, set `skip_complete_threads: false` for daily sync. Offline rendering can only reproduce messages already in the archive.
 
 ## Alternative Installation
 
@@ -442,7 +442,7 @@ Expand-Archive slack-export-*.zip -DestinationPath .
 
 ### From Source
 
-Requires Go 1.21+:
+Requires Go 1.26 or newer.
 
 ```bash
 git clone https://github.com/chrisedwards/slack-export.git
@@ -450,7 +450,7 @@ cd slack-export
 make build
 
 # Also install slackdump separately
-go install github.com/rusq/slackdump/v4/cmd/slackdump@v4.6.0
+go install -ldflags="-X main.version=4.6.0" github.com/rusq/slackdump/v4/cmd/slackdump@v4.6.0
 ```
 
 ### Uninstall

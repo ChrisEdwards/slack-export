@@ -9,6 +9,15 @@ permissions:
   contents: write
 
 jobs:
+  windows-lock:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.26.4'
+      - run: go test ./internal/export -run '^TestAcquireArchiveLock_' -timeout 60s
+
   build:
     runs-on: ubuntu-latest
     strategy:
@@ -34,17 +43,24 @@ jobs:
       - name: Checkout slack-export
         uses: actions/checkout@v4
 
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.26.4'
+
+      - name: Select the Slackdump release used by the embedded reader
+        id: reader
+        run: |
+          tag=$(go list -m -f '{{.Version}}' github.com/rusq/slackdump/v4)
+          [[ "$tag" =~ ^v4\.[0-9]+\.[0-9]+$ ]]
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+
       - name: Checkout slackdump
         uses: actions/checkout@v4
         with:
           repository: rusq/slackdump
           path: slackdump
-          ref: v4.6.0
-
-      - name: Set up Go
-        uses: actions/setup-go@v5
-        with:
-          go-version: '1.26.4'
+          ref: ${{ steps.reader.outputs.tag }}
 
       - name: Build slack-export
         env:
@@ -52,7 +68,7 @@ jobs:
           GOARCH: ${{ matrix.goarch }}
           CGO_ENABLED: 0
         run: |
-          go build -ldflags="-s -w" -o dist/slack-export${{ matrix.ext }} ./cmd/slack-export
+          go build -ldflags="-s -w -X main.Build=$(git rev-parse --short HEAD) -X main.BuildTime=$(date -u +%FT%TZ)" -o dist/slack-export${{ matrix.ext }} ./cmd/slack-export
 
       - name: Build slackdump
         env:
@@ -61,7 +77,15 @@ jobs:
           CGO_ENABLED: 0
         run: |
           cd slackdump
-          go build -ldflags="-s -w" -o ../dist/slackdump${{ matrix.ext }} ./cmd/slackdump
+          tag="${{ steps.reader.outputs.tag }}"
+          go build -ldflags="-s -w -X main.version=${tag#v} -X main.commit=$(git rev-parse HEAD) -X main.date=$(date -u +%FT%TZ)" -o ../dist/slackdump${{ matrix.ext }} ./cmd/slackdump
+
+      - name: Check packaged versions
+        if: matrix.goos == 'linux' && matrix.goarch == 'amd64'
+        run: |
+          tag="${{ steps.reader.outputs.tag }}"
+          ./dist/slackdump version 2>&1 | grep -F "Slackdump ${tag#v} ("
+          ./dist/slack-export --version | grep -F "version ${GITHUB_REF_NAME#v} ("
 
       - name: Create archive (Unix)
         if: matrix.goos != 'windows'
@@ -82,7 +106,7 @@ jobs:
           path: dist/slack-export-*
 
   release:
-    needs: build
+    needs: [build, windows-lock]
     runs-on: ubuntu-latest
     steps:
       - name: Download all artifacts

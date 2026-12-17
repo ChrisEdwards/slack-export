@@ -15,8 +15,8 @@ import (
 	"github.com/chrisedwards/slack-export/internal/slack"
 )
 
-// MinSlackdumpVersion is the minimum version with database archive resume support.
-const MinSlackdumpVersion = "4.4.1"
+// MinSlackdumpVersion keeps older PATH writers from shadowing the tested archive writer.
+const MinSlackdumpVersion = "4.6.0"
 
 // slackdumpTimeFormat is the timestamp layout slackdump accepts for
 // -time-from and for entity time bounds (ID,oldest[,latest]).
